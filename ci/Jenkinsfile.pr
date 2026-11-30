@@ -102,35 +102,18 @@ axes {
     }
 
     // Nettoyage apres execution
+        // Nettoyage apres execution
     post {
         always {
-post {
-    always {
-        bat '''
-            docker ps -aq --filter "name=app-pr-%BUILD_NUMBER%" > containers.txt 2>NUL
-            for /f %%i in (containers.txt) do docker rm -f %%i
-            if exist containers.txt del containers.txt
-        '''
-        cleanWs()
-    }
-
-    success {
-        echo 'PR : PASSED'
-    }
-
-    failure {
-        echo 'PR : FAILED'
-    }
-}
+            bat '''
+                docker ps -aq --filter "name=app-pr-%BUILD_NUMBER%" > containers.txt 2>NUL
+                for /f %%i in (containers.txt) do docker rm -f %%i
+                if exist containers.txt del containers.txt
+            '''
             cleanWs()
         }
-
-        success {
-            echo 'PR : PASSED'
-        }
-
-        failure {
-            echo 'PR : FAILED'
-        }
+        success { echo 'PR : PASSED' }
+        failure { echo 'PR : FAILED' }
     }
 }
+
