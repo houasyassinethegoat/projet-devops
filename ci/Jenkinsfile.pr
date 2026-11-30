@@ -1,70 +1,125 @@
-// Pipeline 1 : Build & Smoke sur Pull Request (vers dev)
-// Job Jenkins : Multibranch Pipeline "app-pr" (découverte des Pull Requests uniquement)
+
+ // Pipeline 1 : Build & Smoke sur Pull Request vers dev
+ // Jenkins : Multibranch Pipeline app-pr
+ // Compatible Windows + Docker
+
 pipeline {
     agent any
-    options { timestamps(); timeout(time: 20, unit: 'MINUTES'); buildDiscarder(logRotator(numToKeepStr: '15')) }
-    environment { IMAGE = 'devops-app' }
+
+    options {
+        timestamps()
+        timeout(time: 20, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '15'))
+    }
+
+    environment {
+        IMAGE = 'devops-app'
+    }
 
     stages {
+
+        // 1. Recuperation du code de la Pull Request
         stage('Checkout') {
             steps {
                 checkout scm
-                sh 'git log -1 --oneline'
+                bat 'git log -1 --oneline'
             }
         }
+
+        // 2. Preparation de l'environnement
         stage('Setup') {
             steps {
-                sh 'mkdir -p reports && docker --version && python3 --version || true'
+                bat 'if not exist reports mkdir reports'
+                bat 'docker --version'
+                bat 'python --version'
             }
         }
+
+        // 3. Build et tests en parallele
         stage('Build & Smoke (parallèle par version Python)') {
+
             matrix {
-                axes { axis { name 'PY_VERSION'; values '3.10', '3.11', '3.12' } }
+                axes {
+                    axis {
+                        name 'PY_VERSION'
+                        values '3.10', '3.11', '3.12'
+                    }
+                }
+
                 stages {
+
+                    // Construction de l'image Docker
                     stage('Build') {
                         steps {
-                            sh """#!/bin/bash
-                                  set -o pipefail
-                                  docker build --build-arg PYTHON_VERSION=${PY_VERSION} \
-                                  -t ${IMAGE}:pr-${env.CHANGE_ID}-py${PY_VERSION} . 2>&1 | tee reports/build-py${PY_VERSION}.log"""
+                            bat """
+                                docker build --build-arg PYTHON_VERSION=%PY_VERSION% -t %IMAGE%:pr-%CHANGE_ID%-py%PY_VERSION% . > reports/build-py%PY_VERSION%.log 2>&1
+                            """
                         }
                     }
+
+                    // Tests unitaires avec pytest
                     stage('Unit Tests (pytest)') {
                         steps {
-                            sh """#!/bin/bash
-                                  set -o pipefail
-                                  docker run --rm -w /app ${IMAGE}:pr-${env.CHANGE_ID}-py${PY_VERSION} python -m pytest -q | tee reports/pytest-py${PY_VERSION}.log"""
+                            bat """
+                                docker run --rm -w /app %IMAGE%:pr-%CHANGE_ID%-py%PY_VERSION% python -m pytest -q > reports/pytest-py%PY_VERSION%.log 2>&1
+                            """
                         }
                     }
+
+                    // Execution du conteneur Docker
                     stage('Run (Docker)') {
                         steps {
-                            sh "docker run -d --name app-pr-${BUILD_NUMBER}-${PY_VERSION} ${IMAGE}:pr-${env.CHANGE_ID}-py${PY_VERSION}"
+                            bat """
+                                docker run -d --name app-pr-%BUILD_NUMBER%-%PY_VERSION% %IMAGE%:pr-%CHANGE_ID%-py%PY_VERSION%
+                            """
                         }
                     }
+
+                    // Test de fonctionnement de l'application
                     stage('Smoke Test') {
                         steps {
-                            sh """#!/bin/bash
-                                  set -o pipefail
-                                  docker exec app-pr-${BUILD_NUMBER}-${PY_VERSION} \
-                                  python /app/smoke_test.py http://localhost:3000 /tmp/smoke.txt | tee reports/smoke-py${PY_VERSION}.txt"""
+                            bat """
+                                docker exec app-pr-%BUILD_NUMBER%-%PY_VERSION% python /app/smoke_test.py http://localhost:3000 /tmp/smoke.txt > reports/smoke-py%PY_VERSION%.txt 2>&1
+                            """
                         }
                     }
                 }
             }
         }
+
+        // 4. Archivage des rapports
         stage('Archive Artifacts') {
             steps {
-                sh 'echo "PR #${CHANGE_ID} - build ${BUILD_NUMBER} - ${BUILD_URL}" > reports/pipeline-report.txt'
-                archiveArtifacts artifacts: 'reports/**', allowEmptyArchive: true
+                bat """
+                    echo PR #%CHANGE_ID% - build %BUILD_NUMBER% - %BUILD_URL% > reports/pipeline-report.txt
+                """
+
+                archiveArtifacts(
+                    artifacts: 'reports/**',
+                    allowEmptyArchive: true
+                )
             }
         }
     }
+
+    // Nettoyage apres execution
     post {
         always {
-            sh 'docker rm -f $(docker ps -aq --filter name=app-pr-${BUILD_NUMBER}) 2>/dev/null || true'
+            bat '''
+                docker ps -aq --filter "name=app-pr-%BUILD_NUMBER%" > containers.txt
+                for /f %%i in (containers.txt) do docker rm -f %%i
+                del containers.txt
+            '''
+
             cleanWs()
         }
-        success { echo 'PR : PASSED' }
-        failure { echo 'PR : FAILED' }
+
+        success {
+            echo 'PR : PASSED'
+        }
+
+        failure {
+            echo 'PR : FAILED'
+        }
     }
 }
