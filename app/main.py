@@ -18,7 +18,7 @@ def health():
 
 @app.route("/version")
 def version():
-    return jsonify(name="projet-devops", version=os.environ.get("APP_VERSION", "1.0.0"))
+    return jsonify(name="projet-devops", version=os.environ.get("APP_VERSION", "1.0.2"))
 
 
 if __name__ == "__main__":
