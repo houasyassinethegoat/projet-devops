@@ -20,4 +20,4 @@ def test_version():
     client = app.test_client()
     r = client.get("/version")
     assert r.status_code == 200
-    assert r.get_json()["version"] == os.environ.get("APP_VERSION", "1.0.0")
+    assert r.get_json()["version"] == os.environ.get("APP_VERSION", "1.0.2")
