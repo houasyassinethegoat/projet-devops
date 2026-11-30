@@ -61,7 +61,7 @@ pipeline {
                         bat '.venv\\Scripts\\python -m pytest -q --junitxml=artifacts\\pytest-report.xml'
                     }
                 }
-                sh 'set -o pipefail; docker build -t ${IMAGE_NAME}:${RELEASE_VERSION} . 2>&1 | tee artifacts/docker-build.log'
+                sh 'set -o pipefail; docker build --build-arg APP_VERSION=${RELEASE_VERSION} -t ${IMAGE_NAME}:${RELEASE_VERSION} . 2>&1 | tee artifacts/docker-build.log'
                 sh "docker tag ${IMAGE_NAME}:${RELEASE_VERSION} ${IMAGE_NAME}:latest || true"
             }
         }
