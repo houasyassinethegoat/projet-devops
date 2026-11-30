@@ -1,78 +1,101 @@
-// Pipeline 3 : Build versionné (tag vX.Y.Z) + archivage d'artefacts
-// Job Jenkins : Multibranch Pipeline "app-release" (Discover tags, filtre : tag v*.*.*)
+// ============================================================================
+// PIPELINE 3/3 — Build versionné sur tag vX.Y.Z (avec archivage artefacts)
+//
+// Trigger (énoncé) : push d'un tag v* (ex. v1.0.0)
+//   • Multibranch Pipeline : il détecte les tags automatiquement ;
+//   • job classique : Branch Specifier = refs/tags/v* + webhook/poll SCM.
+//
+// Spécificités release :
+//   • l'image Docker est taguée avec la version du fichier VERSION ;
+//   • les artefacts (logs, smoke, rapport de pipeline) sont archivés.
+// ============================================================================
 pipeline {
     agent any
-    options { timestamps(); timeout(time: 30, unit: 'MINUTES') }
-    environment { IMAGE = 'devops-app' }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        IMAGE_NAME = 'projet-devops'
+        CONTAINER  = "smoke-release-${env.BUILD_NUMBER}"
+        APP_PORT   = '3000'
+    }
 
     stages {
         stage('Checkout') {
-            when { tag pattern: 'v\\d+\\.\\d+\\.\\d+', comparator: 'REGEXP' }
             steps {
                 checkout scm
-                sh 'git describe --tags'
+                sh 'git tag --points-at HEAD'   // prouver dans les logs quel tag est buildé
+                sh 'mkdir -p artifacts'
             }
         }
+
         stage('Setup') {
-            when { tag pattern: 'v\\d+\\.\\d+\\.\\d+', comparator: 'REGEXP' }
-            steps { sh 'mkdir -p reports && docker --version' }
-        }
-        stage('Build & Smoke (parallèle par version Python)') {
-            when { tag pattern: 'v\\d+\\.\\d+\\.\\d+', comparator: 'REGEXP' }
-            matrix {
-                axes { axis { name 'PY_VERSION'; values '3.11', '3.12', '3.13' } }
-                stages {
-                    stage('Build') {
-                        steps {
-                            sh """#!/bin/bash
-                                  set -o pipefail
-                                  docker build --build-arg PYTHON_VERSION=${PY_VERSION} --build-arg APP_VERSION=${env.TAG_NAME} \
-                                  -t ${IMAGE}:${env.TAG_NAME}-py${PY_VERSION} . 2>&1 | tee reports/build-py${PY_VERSION}.log"""
-                        }
-                    }
-                    stage('Unit Tests (pytest)') {
-                        steps {
-                            sh """#!/bin/bash
-                                  set -o pipefail
-                                  docker run --rm -w /app ${IMAGE}:${env.TAG_NAME}-py${PY_VERSION} python -m pytest -q | tee reports/pytest-py${PY_VERSION}.log"""
-                        }
-                    }
-                    stage('Run (Docker)') {
-                        steps {
-                            sh "docker run -d --name app-rel-${BUILD_NUMBER}-${PY_VERSION} ${IMAGE}:${env.TAG_NAME}-py${PY_VERSION}"
-                        }
-                    }
-                    stage('Smoke Test') {
-                        steps {
-                            sh """#!/bin/bash
-                                  set -o pipefail
-                                  docker exec app-rel-${BUILD_NUMBER}-${PY_VERSION} \
-                                  python /app/smoke_test.py http://localhost:3000 /tmp/smoke.txt | tee reports/smoke-py${PY_VERSION}.txt"""
-                        }
-                    }
-                    stage('Export image') {
-                        steps {
-                            sh "#!/bin/bash\nset -o pipefail\ndocker save ${IMAGE}:${env.TAG_NAME}-py${PY_VERSION} | gzip > reports/${IMAGE}-${env.TAG_NAME}-py${PY_VERSION}.tar.gz"
-                        }
-                    }
+            steps {
+                // Version = tag vX.Y.Z si présent, sinon contenu du fichier VERSION
+                script {
+                    env.RELEASE_VERSION = (env.TAG_NAME ?: readFile('VERSION').trim())
+                                            .replaceFirst('^v', '')
+                    echo "Release version : ${env.RELEASE_VERSION}"
                 }
+                sh '''
+                  python3 -m venv .venv
+                  .venv/bin/pip install -r requirements.txt
+                '''
             }
         }
-        stage('Archive Artifacts') {
-            when { tag pattern: 'v\\d+\\.\\d+\\.\\d+', comparator: 'REGEXP' }
+
+        stage('Build') {
             steps {
-                sh 'echo "Release ${TAG_NAME} - build ${BUILD_NUMBER} - ${BUILD_URL}" > reports/pipeline-report.txt'
-                archiveArtifacts artifacts: 'reports/**', fingerprint: true
+                sh '.venv/bin/python -m pytest -q --junitxml=artifacts/pytest-report.xml | tee artifacts/pytest.log'
+                sh "docker build -t ${IMAGE_NAME}:${RELEASE_VERSION} . 2>&1 | tee artifacts/docker-build.log"
+                // Alias « latest » en plus du tag de version
+                sh "docker tag ${IMAGE_NAME}:${RELEASE_VERSION} ${IMAGE_NAME}:latest"
+            }
+        }
+
+        stage('Run (Docker)') {
+            steps {
+                sh "docker run -d --name ${CONTAINER} -p ${APP_PORT}:3000 ${IMAGE_NAME}:${RELEASE_VERSION}"
+                sh 'sleep 3'
+            }
+        }
+
+        stage('Smoke Test') {
+            steps {
+                sh "bash scripts/smoke.sh http://localhost:${APP_PORT}/health"
+                // Vérifier que la version SERVIE est bien celle attendue
+                sh '''
+                  VERSION_SERVIE=$(curl -s http://localhost:3000/version | sed -E 's/.*"version": *"([^"]+)".*/\\1/')
+                  echo "Version servie par le conteneur : ${VERSION_SERVIE}"
+                  [ "${VERSION_SERVIE}" = "${RELEASE_VERSION}" ] || { echo 'ECHEC: version servie != version release'; exit 1; }
+                '''
+            }
+        }
+
+        stage('Archive Artifacts') {
+            steps {
+                sh 'python3 scripts/pipeline_report.py'
+                archiveArtifacts artifacts: 'artifacts/**', fingerprint: true
+                junit allowEmptyResults: true, testResults: '**/pytest-report.xml'
+            }
+        }
+
+        stage('Cleanup') {
+            steps {
+                sh "docker rm -f ${CONTAINER} || true"
+                sh "docker rmi ${IMAGE_NAME}:latest || true"
             }
         }
     }
+
     post {
         always {
-            archiveArtifacts artifacts: 'reports/**', allowEmptyArchive: true
-            sh 'docker rm -f $(docker ps -aq --filter name=app-rel-${BUILD_NUMBER}) 2>/dev/null || true'
-            cleanWs()
+            sh "docker rm -f ${CONTAINER} || true"
         }
-        success { echo "RELEASE ${env.TAG_NAME} : PASSED" }
-        failure { echo "RELEASE ${env.TAG_NAME} : FAILED" }
+        success { echo 'Build versionne PASSED - release v' + env.RELEASE_VERSION + ' validee et archivee.' }
+        failure { echo 'Build versionne FAILED - release non validee.' }
     }
 }
