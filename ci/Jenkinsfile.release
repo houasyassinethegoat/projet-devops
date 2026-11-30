@@ -1,13 +1,14 @@
 // ============================================================================
 // PIPELINE 3/3 — Build versionné sur tag vX.Y.Z (avec archivage artefacts)
+// Compatible agents Windows ET Linux (isUnix) — Contributeur : Prenom NOM 2
 //
-// Trigger (énoncé) : push d'un tag v* (ex. v1.0.0)
-//   • Multibranch Pipeline : il détecte les tags automatiquement ;
-//   • job classique : Branch Specifier = refs/tags/v* + webhook/poll SCM.
+// Trigger (énoncé) : push d'un tag v* — job pipeline classique :
+//   Branch Specifier = refs/tags/v*  +  Poll SCM H/5 * * * *  ou webhook.
 //
-// Spécificités release :
-//   • l'image Docker est taguée avec la version du fichier VERSION ;
-//   • les artefacts (logs, smoke, rapport de pipeline) sont archivés.
+// NOTE WINDOWS : l'agent doit avoir Git\bin dans le PATH du service Jenkins
+// (pour que `sh` = Git Bash soit disponible), ainsi que Python et Docker
+// Desktop démarré. Les étapes Python utilisent bat (venv en Scripts\ sous
+// Windows) et les étapes git/docker passent par sh (Git Bash).
 // ============================================================================
 pipeline {
     agent any
@@ -26,47 +27,57 @@ pipeline {
     stages {
         stage('Checkout') {
             steps {
-                checkout scm
-                sh 'git tag --points-at HEAD'   // prouver dans les logs quel tag est buildé
+                checkout scm                    // commit exact pointé par le tag
                 sh 'mkdir -p artifacts'
+                sh 'git log --oneline -3; git tag --points-at HEAD'   // preuve du tag dans les logs
             }
         }
 
         stage('Setup') {
             steps {
-                // Version = tag vX.Y.Z si présent, sinon contenu du fichier VERSION
+                // Version = tag git pointant ce commit (vX.Y.Z), sinon fichier VERSION
                 script {
-                    env.RELEASE_VERSION = (env.TAG_NAME ?: readFile('VERSION').trim())
-                                            .replaceFirst('^v', '')
+                    def tag = sh(returnStdout: true,
+                                 script: 'git describe --tags --exact-match 2>/dev/null || true').trim()
+                    env.RELEASE_VERSION = (tag ?: readFile('VERSION').trim()).replaceFirst('^v', '')
                     echo "Release version : ${env.RELEASE_VERSION}"
                 }
-                sh '''
-                  python3 -m venv .venv
-                  .venv/bin/pip install -r requirements.txt
-                '''
+                script {
+                    if (isUnix()) {
+                        sh 'python3 -m venv .venv && .venv/bin/pip install -r requirements.txt'
+                    } else {
+                        bat 'python -m venv .venv && .venv\\Scripts\\pip install -r requirements.txt'
+                    }
+                }
             }
         }
 
         stage('Build') {
             steps {
-                sh '.venv/bin/python -m pytest -q --junitxml=artifacts/pytest-report.xml | tee artifacts/pytest.log'
-                sh "docker build -t ${IMAGE_NAME}:${RELEASE_VERSION} . 2>&1 | tee artifacts/docker-build.log"
-                // Alias « latest » en plus du tag de version
-                sh "docker tag ${IMAGE_NAME}:${RELEASE_VERSION} ${IMAGE_NAME}:latest"
+                script {
+                    if (isUnix()) {
+                        sh 'set -o pipefail; .venv/bin/python -m pytest -q --junitxml=artifacts/pytest-report.xml | tee artifacts/pytest.log'
+                    } else {
+                        bat '.venv\\Scripts\\python -m pytest -q --junitxml=artifacts\\pytest-report.xml'
+                    }
+                }
+                sh 'set -o pipefail; docker build -t ${IMAGE_NAME}:${RELEASE_VERSION} . 2>&1 | tee artifacts/docker-build.log'
+                sh "docker tag ${IMAGE_NAME}:${RELEASE_VERSION} ${IMAGE_NAME}:latest || true"
             }
         }
 
         stage('Run (Docker)') {
             steps {
                 sh "docker run -d --name ${CONTAINER} -p ${APP_PORT}:3000 ${IMAGE_NAME}:${RELEASE_VERSION}"
-                sh 'sleep 3'
+                sh 'sleep 3'                    // laisser Flask démarrer
             }
         }
 
         stage('Smoke Test') {
             steps {
+                // a) l'application est vivante : /health répond OK (exit 0/1)
                 sh "bash scripts/smoke.sh http://localhost:${APP_PORT}/health"
-                // Vérifier que la version SERVIE est bien celle attendue
+                // b) la version SERVIE correspond à la version de la release
                 sh '''
                   VERSION_SERVIE=$(curl -s http://localhost:3000/version | sed -E 's/.*"version": *"([^"]+)".*/\\1/')
                   echo "Version servie par le conteneur : ${VERSION_SERVIE}"
@@ -77,7 +88,10 @@ pipeline {
 
         stage('Archive Artifacts') {
             steps {
-                sh 'python3 scripts/pipeline_report.py'
+                script {
+                    def py = isUnix() ? '.venv/bin/python' : '.venv/Scripts/python'
+                    sh "${py} scripts/pipeline_report.py"
+                }
                 archiveArtifacts artifacts: 'artifacts/**', fingerprint: true
                 junit allowEmptyResults: true, testResults: '**/pytest-report.xml'
             }
@@ -93,9 +107,9 @@ pipeline {
 
     post {
         always {
-            sh "docker rm -f ${CONTAINER} || true"
+            sh "docker rm -f ${CONTAINER} || true"   // jamais de conteneur orphelin
         }
-        success { echo 'Build versionne PASSED - release v' + env.RELEASE_VERSION + ' validee et archivee.' }
+        success { echo 'Build versionne PASSED - release validee et archivee.' }
         failure { echo 'Build versionne FAILED - release non validee.' }
     }
 }
