@@ -107,30 +107,16 @@ axes {
         }
     }
 
+   
     // Nettoyage apres execution
     post {
         always {
-post {
-    always {
-        archiveArtifacts artifacts: 'reports/**', allowEmptyArchive: true
+            bat '''
+                docker ps -aq --filter "name=app-dev-%BUILD_NUMBER%" > containers.txt 2>NUL
+                for /f %%i in (containers.txt) do docker rm -f %%i
+                if exist containers.txt del containers.txt
+            '''
 
-        bat '''
-            docker ps -aq --filter "name=app-dev-%BUILD_NUMBER%" > containers.txt 2>NUL
-            for /f %%i in (containers.txt) do docker rm -f %%i
-            if exist containers.txt del containers.txt
-        '''
-
-        cleanWs()
-    }
-
-    success {
-        echo 'DEV : PASSED'
-    }
-
-    failure {
-        echo 'DEV : FAILED'
-    }
-}
             cleanWs()
         }
 
@@ -143,3 +129,4 @@ post {
         }
     }
 }
+
