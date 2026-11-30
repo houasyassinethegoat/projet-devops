@@ -1,4 +1,5 @@
 """Petite API Flask servant de support au pipeline CI/CD."""
+import os
 from flask import Flask, jsonify
 
 app = Flask(__name__)
@@ -17,7 +18,7 @@ def health():
 
 @app.route("/version")
 def version():
-    return jsonify(name="projet-devops", version="1.0.0")
+    return jsonify(name="projet-devops", version=os.environ.get("APP_VERSION", "1.0.0"))
 
 
 if __name__ == "__main__":
