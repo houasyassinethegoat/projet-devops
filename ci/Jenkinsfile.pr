@@ -1,6 +1,6 @@
 // Pipeline 1 : Build & Smoke sur Pull Request vers dev
 // Jenkins : Multibranch Pipeline "app-pr" (découverte des Pull Requests uniquement)
-// Version Windows (bat)
+// Version Linux (sh) - matrix Python 3.10 / 3.11 / 3.12
 pipeline {
     agent any
 
@@ -12,7 +12,6 @@ pipeline {
 
     environment {
         IMAGE     = 'devops-app'
-        // Numéro de la PR (CHANGE_ID) ; sinon numéro de build
         IMAGE_TAG = "pr-${env.CHANGE_ID ?: env.BUILD_NUMBER}"
     }
 
@@ -21,14 +20,14 @@ pipeline {
         stage('Checkout') {
             steps {
                 checkout scm
-                bat 'git log -1 --oneline'
+                sh 'git log -1 --oneline'
             }
         }
 
         stage('Setup') {
             steps {
-                bat 'if not exist reports mkdir reports'
-                bat 'docker --version'
+                sh 'mkdir -p reports'
+                sh 'docker --version'
             }
         }
 
@@ -37,48 +36,57 @@ pipeline {
                 axes {
                     axis {
                         name 'PY_VERSION'
-                        values '3.11', '3.12', '3.13'
+                        values '3.10', '3.11', '3.12'
                     }
                 }
                 stages {
 
                     stage('Build') {
                         steps {
-                            // Log écrit dans un fichier ET affiché dans la console ; le code d'erreur est conservé
-                            bat """
-                                docker build --build-arg PYTHON_VERSION=%PY_VERSION% -t %IMAGE%:%IMAGE_TAG%-py%PY_VERSION% . > reports\\build-py%PY_VERSION%.log 2>&1
-                                set ERR=%ERRORLEVEL%
-                                type reports\\build-py%PY_VERSION%.log
-                                exit /b %ERR%
-                            """
+                            sh '''
+                                ERR=0
+                                docker build --build-arg PYTHON_VERSION=${PY_VERSION} \
+                                  -t ${IMAGE}:${IMAGE_TAG}-py${PY_VERSION} . \
+                                  > reports/build-py${PY_VERSION}.log 2>&1 || ERR=$?
+                                cat reports/build-py${PY_VERSION}.log
+                                exit $ERR
+                            '''
                         }
                     }
 
                     stage('Unit Tests (pytest)') {
                         steps {
-                            bat """
-                                docker run --rm -w /app %IMAGE%:%IMAGE_TAG%-py%PY_VERSION% python -m pytest -q > reports\\pytest-py%PY_VERSION%.log 2>&1
-                                set ERR=%ERRORLEVEL%
-                                type reports\\pytest-py%PY_VERSION%.log
-                                exit /b %ERR%
-                            """
+                            sh '''
+                                ERR=0
+                                docker run --rm -w /app ${IMAGE}:${IMAGE_TAG}-py${PY_VERSION} \
+                                  python -m pytest -q \
+                                  > reports/pytest-py${PY_VERSION}.log 2>&1 || ERR=$?
+                                cat reports/pytest-py${PY_VERSION}.log
+                                exit $ERR
+                            '''
                         }
                     }
 
                     stage('Run (Docker)') {
                         steps {
-                            bat "docker run -d --name app-%IMAGE_TAG%-%BUILD_NUMBER%-%PY_VERSION% %IMAGE%:%IMAGE_TAG%-py%PY_VERSION%"
+                            sh '''
+                                docker run -d --name app-${IMAGE_TAG}-${BUILD_NUMBER}-${PY_VERSION} \
+                                  ${IMAGE}:${IMAGE_TAG}-py${PY_VERSION}
+                                sleep 5
+                            '''
                         }
                     }
 
                     stage('Smoke Test') {
                         steps {
-                            bat """
-                                docker exec app-%IMAGE_TAG%-%BUILD_NUMBER%-%PY_VERSION% python /app/smoke_test.py http://localhost:3000 /tmp/smoke.txt > reports\\smoke-py%PY_VERSION%.txt 2>&1
-                                set ERR=%ERRORLEVEL%
-                                type reports\\smoke-py%PY_VERSION%.txt
-                                exit /b %ERR%
-                            """
+                            sh '''
+                                ERR=0
+                                docker exec app-${IMAGE_TAG}-${BUILD_NUMBER}-${PY_VERSION} \
+                                  python /app/smoke_test.py http://localhost:3000 /tmp/smoke.txt \
+                                  > reports/smoke-py${PY_VERSION}.txt 2>&1 || ERR=$?
+                                cat reports/smoke-py${PY_VERSION}.txt
+                                exit $ERR
+                            '''
                         }
                     }
                 }
@@ -87,29 +95,22 @@ pipeline {
 
         stage('Archive Artifacts') {
             steps {
-                bat 'echo PR %CHANGE_ID% - build %BUILD_NUMBER% - %BUILD_URL% > reports\\pipeline-report.txt'
+                sh 'echo "PR ${CHANGE_ID} - build ${BUILD_NUMBER} - ${BUILD_URL}" > reports/pipeline-report.txt'
                 archiveArtifacts artifacts: 'reports/**', allowEmptyArchive: true
             }
         }
 
         stage('Cleanup') {
             steps {
-                bat '''
-                    for /f %%i in ('docker ps -aq --filter name=app-%IMAGE_TAG%-%BUILD_NUMBER%-') do docker rm -f %%i
-                    exit /b 0
-                '''
+                sh 'docker ps -aq --filter "name=app-${IMAGE_TAG}-${BUILD_NUMBER}-" | xargs -r docker rm -f'
             }
         }
     }
 
-    // Exécuté même si un stage a échoué : on garde les logs et on nettoie
     post {
         always {
             archiveArtifacts artifacts: 'reports/**', allowEmptyArchive: true
-            bat '''
-                for /f %%i in ('docker ps -aq --filter name=app-%IMAGE_TAG%-%BUILD_NUMBER%-') do docker rm -f %%i
-                exit /b 0
-            '''
+            sh 'docker ps -aq --filter "name=app-${IMAGE_TAG}-${BUILD_NUMBER}-" | xargs -r docker rm -f || true'
             cleanWs()
         }
         success { echo 'PR : PASSED' }
