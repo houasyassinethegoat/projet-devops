@@ -10,7 +10,7 @@ def home():
     return "Hello DevOps"
 
 
-@app.route("/health")
+@app.route("/healthz")
 def health():
     """Endpoint utilisé par le smoke test du pipeline."""
     return "OK", 200
