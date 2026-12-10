@@ -55,3 +55,5 @@ pipeline release). Pour créer une release :
 
 Détail complet : [docs/CONTRIBUTIONS.md](docs/CONTRIBUTIONS.md) ·
 Architecture : [docs/architecture.md](docs/architecture.md)
+
+<!-- demo pipeline PR -->
