@@ -68,7 +68,7 @@ pipeline {
                 sh "bash scripts/smoke.sh http://host.docker.internal:${APP_PORT}/health"
                 // Vérifier que la version SERVIE est bien celle attendue
                 sh '''
-                  VERSION_SERVIE=$(curl -s http://localhost:3000/version | sed -E 's/.*"version": *"([^"]+)".*/\\1/')
+                  VERSION_SERVIE=$(curl -s http://host.docker.internal:3000/version | sed -E 's/.*"version": *"([^"]+)".*/\\1/')
                   echo "Version servie par le conteneur : ${VERSION_SERVIE}"
                   [ "${VERSION_SERVIE}" = "${RELEASE_VERSION}" ] || { echo 'ECHEC: version servie != version release'; exit 1; }
                 '''
