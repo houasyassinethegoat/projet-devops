@@ -65,7 +65,7 @@ pipeline {
 
         stage('Smoke Test') {
             steps {
-                sh "bash scripts/smoke.sh http://localhost:${APP_PORT}/health"
+                sh "bash scripts/smoke.sh http://host.docker.internal:${APP_PORT}/health"
                 // Vérifier que la version SERVIE est bien celle attendue
                 sh '''
                   VERSION_SERVIE=$(curl -s http://localhost:3000/version | sed -E 's/.*"version": *"([^"]+)".*/\\1/')
